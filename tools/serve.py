@@ -4,6 +4,7 @@
 # - POST /api/coach: 受け取った文章を claude -p に渡し、返答を 1 行 1 JSON で流す
 #   Claude は普段の Claude Code と同じツールを auto モード（安全な操作は自動で許可）で使える。
 #   ブラウザから届いた記録やチャートは作業フォルダの data/ に書き出して読ませる
+# - /api/strategies: ストラテジーを ~/trade-strategies/*.js に保存・読み込み（Cloud Shell 版だけの機能）
 import http.server, json, os, re, subprocess, sys, shutil, threading
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
@@ -34,6 +35,41 @@ def write_workspace(files):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, 'w', encoding='utf-8') as f:
                 f.write(text)
+
+# ストラテジーの保存先（$HOME は Cloud Shell で永続化される）
+STRAT_DIR = os.environ.get('TRADE_STRATEGIES_DIR') or os.path.expanduser('~/trade-strategies')
+BAD_CHARS = re.compile(r'[\x00-\x1f/\\:*?"<>|]')
+
+
+def strat_file(name):
+    # ファイル名として安全か（フォルダの外を指さない .js だけ）
+    name = str(name or '')
+    if not name.endswith('.js') or name.startswith('.') or BAD_CHARS.search(name) or len(name.encode()) > 200:
+        return None
+    return os.path.join(STRAT_DIR, name)
+
+
+def file_name_for(title):
+    base = BAD_CHARS.sub('_', str(title or '').strip()).strip('. ') or 'strategy'
+    return base[:60] + '.js'
+
+
+def list_strategies():
+    if not os.path.isdir(STRAT_DIR):
+        return []
+    out = []
+    for n in sorted(os.listdir(STRAT_DIR)):
+        p = strat_file(n)
+        if not p or not os.path.isfile(p):
+            continue
+        try:
+            with open(p, encoding='utf-8') as f:
+                code = f.read(1_000_000)
+            out.append({'file': n, 'code': code, 'mtime': int(os.path.getmtime(p))})
+        except Exception:
+            pass
+    return out
+
 
 MODELS = {'', 'opus', 'sonnet', 'haiku'}
 EFFORTS = {'low', 'medium', 'high'}
@@ -77,13 +113,52 @@ class H(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        if self.path.startswith('/api/strategies'):
+            if not self._same_origin():
+                return self._json(403, {'error': 'forbidden'})
+            return self._json(200, {'dir': STRAT_DIR.replace(os.path.expanduser('~'), '~', 1), 'items': list_strategies()})
         if self.path.startswith('/api/coach/status'):
             if not self._same_origin():
                 return self._json(403, {'error': 'forbidden'})
             return self._json(200, {'available': os.path.exists(CLAUDE), 'host': 'cloudshell'})
         return super().do_GET()
 
+    def strategies_post(self, req):
+        if self.path.startswith('/api/strategies/delete'):
+            p = strat_file(req.get('file'))
+            if not p or not os.path.isfile(p):
+                return self._json(404, {'error': 'ファイルがありません'})
+            os.remove(p)
+            return self._json(200, {'ok': True})
+        code = req.get('code')
+        if not isinstance(code, str) or not code.strip():
+            return self._json(400, {'error': 'コードが空です'})
+        os.makedirs(STRAT_DIR, exist_ok=True)
+        name = req.get('file') or file_name_for(req.get('name'))
+        p = strat_file(name)
+        if not p:
+            return self._json(400, {'error': 'ファイル名に使えない文字があります'})
+        # 新しく保存するときに同名があれば、上書きせず番号を付ける
+        if not req.get('file'):
+            stem, n = name[:-3], 2
+            while os.path.exists(p):
+                name = f'{stem}-{n}.js'; p = strat_file(name); n += 1
+        tmp = p + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            f.write(code)
+        os.replace(tmp, p)
+        return self._json(200, {'file': name})
+
     def do_POST(self):
+        if self.path.startswith('/api/strategies'):
+            if not self._same_origin():
+                return self._json(403, {'error': 'forbidden'})
+            try:
+                n = int(self.headers.get('Content-Length') or 0)
+                req = json.loads(self.rfile.read(min(n, 2_000_000)) or b'{}')
+                return self.strategies_post(req)
+            except Exception as e:
+                return self._json(400, {'error': f'保存できませんでした: {e}'})
         if not self.path.startswith('/api/coach'):
             return self._json(404, {'error': 'not found'})
         if not self._same_origin():

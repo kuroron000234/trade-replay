@@ -177,7 +177,8 @@ export class TesterPanel {
     const sel = el('select', { class: 'strat-sel', onchange: (e) => app.selectStrategy(e.target.value || null) },
       el('option', { value: '' }, '— ストラテジーなし —'),
       el('optgroup', { label: 'プリセット' }, ...PRESETS.map((p) => el('option', { value: 'preset:' + p.id, selected: st?.key === 'preset:' + p.id }, nameOf(p.code)))),
-      el('optgroup', { label: '自作' }, ...app.customStrategies().map((c) => el('option', { value: 'custom:' + c.id, selected: st?.key === 'custom:' + c.id }, nameOf(c.code)))));
+      el('optgroup', { label: '自作' }, ...app.customStrategies().map((c) => el('option', { value: 'custom:' + c.id, selected: st?.key === 'custom:' + c.id }, nameOf(c.code)))),
+      app.homeInfo ? el('optgroup', { label: `ファイル（${app.homeInfo.dir}）` }, ...app.homeStrategies().map((c) => el('option', { value: 'home:' + c.file, selected: st?.key === 'home:' + c.file }, `${nameOf(c.code)}（${c.file}）`))) : '');
     this.head.append(sel);
     if (st) {
       this.head.append(...[
@@ -288,12 +289,16 @@ export class EditorPanel {
   renderBar() {
     const app = this.app;
     this.bar.innerHTML = '';
-    const title = this.cur.kind === 'preset' ? `プリセット: ${nameOf(this.ta.value)}（保存すると自作にコピー）` : this.cur.kind === 'custom' ? `自作: ${nameOf(this.ta.value)}` : '新しいストラテジー';
+    const home = app.homeInfo;
+    const title = this.cur.kind === 'preset' ? `プリセット: ${nameOf(this.ta.value)}（保存すると自作にコピー）` : this.cur.kind === 'custom' ? `自作: ${nameOf(this.ta.value)}`
+      : this.cur.kind === 'home' ? `ファイル: ${home?.dir ?? ''}/${this.cur.file}` : '新しいストラテジー';
     this.bar.append(
       el('button', { class: 'btn small', onclick: (e) => this.openMenu(e) }, '開く ▾'),
       el('button', { class: 'btn small', onclick: () => this.open({ kind: 'new' }, TEMPLATE) }, '新規'),
-      el('button', { class: 'btn small', onclick: () => this.save() }, '保存'),
-      this.cur.kind === 'custom' ? el('button', { class: 'btn small', onclick: () => this.del() }, '削除') : '',
+      el('button', { class: 'btn small', onclick: () => this.save(), title: this.cur.kind === 'home' ? 'ファイルに上書き保存（Ctrl+S）' : 'ブラウザに保存（Ctrl+S）' }, '保存'),
+      home && this.cur.kind !== 'home' ? el('button', { class: 'btn small', onclick: () => this.saveHome(), title: `${home.dir} にファイルとして保存します（Cloud Shell の $HOME なので消えません）` }, '📁 ファイルに保存') : '',
+      home ? el('button', { class: 'btn small', onclick: () => this.homeDialog(), title: `${home.dir} に保存したストラテジーの一覧` }, '📁 保存済み') : '',
+      this.cur.kind === 'custom' || this.cur.kind === 'home' ? el('button', { class: 'btn small', onclick: () => this.del() }, '削除') : '',
       el('span', { class: 'muted' }, title + (this.dirty ? ' ●' : '')),
       el('span', { class: 'grow' }),
       el('button', { class: 'btn small', onclick: () => this.help() }, '書き方'),
@@ -307,12 +312,48 @@ export class EditorPanel {
       ...PRESETS.map((p) => ({ label: nameOf(p.code), onclick: () => this.open({ kind: 'preset', id: p.id }, p.code) })),
       '-', { header: '自作' },
       ...(this.app.customStrategies().length ? this.app.customStrategies().map((c) => ({ label: nameOf(c.code), onclick: () => this.open({ kind: 'custom', id: c.id }, c.code) })) : [{ label: '（まだありません）', disabled: true }]),
+      ...(this.app.homeInfo ? ['-', { header: `ファイル（${this.app.homeInfo.dir}）` },
+        ...(this.app.homeStrategies().length ? this.app.homeStrategies().map((c) => ({ label: `${nameOf(c.code)}（${c.file}）`, onclick: () => this.open({ kind: 'home', file: c.file }, c.code) })) : [{ label: '（まだありません）', disabled: true }])] : []),
     ]);
+  }
+  // ---------- ファイル（~/trade-strategies）への保存（Cloud Shell 版だけ） ----------
+  async saveHome() {
+    if (!this.check()) return null;
+    try {
+      const file = await this.app.saveHomeStrategy(this.ta.value, this.cur.kind === 'home' ? this.cur.file : null);
+      this.cur = { kind: 'home', file };
+      this.dirty = false;
+      this.renderBar();
+      toast(`保存しました: ${this.app.homeInfo?.dir}/${file}`);
+      return file;
+    } catch (e) { toast(e.message, 'err', 5000); return null; }
+  }
+  async homeDialog() {
+    const app = this.app;
+    await app.loadHomeStrategies();
+    const list = el('div', { class: 'home-list' });
+    const render = () => {
+      list.innerHTML = '';
+      const items = app.homeStrategies();
+      if (!items.length) { list.append(el('div', { class: 'empty' }, 'まだ保存したストラテジーはありません。エディターの「📁 ファイルに保存」で保存できます。')); return; }
+      list.append(table(['名前', 'ファイル', '更新', ''], items.map((c) => [
+        nameOf(c.code), el('code', {}, c.file), fmtTime(c.mtime),
+        el('span', { class: 'row-btns' },
+          el('button', { class: 'mini', onclick: () => { dlg.close(); this.open({ kind: 'home', file: c.file }, c.code); app.showBottom(2); } }, 'エディターで開く'),
+          el('button', { class: 'mini', onclick: () => { dlg.close(); app.selectStrategy('home:' + c.file); app.showBottom(1); } }, '▶ チャートで回す'),
+          el('button', { class: 'mini danger', onclick: async () => { if (!confirm(`${c.file} を削除しますか？（ファイルも消えます）`)) return; try { await app.deleteHomeStrategy(c.file); render(); } catch (e) { toast(e.message, 'err'); } } }, '削除')),
+      ])));
+    };
+    render();
+    const dlg = modal('保存済みのストラテジー', el('div', {},
+      el('p', { class: 'muted' }, `${app.homeInfo?.dir ?? ''} の .js ファイルです。ここに直接置いたファイル（Claude が書いたものなど）も読み込めます。`),
+      list), { width: 720, buttons: [{ label: '再読み込み', onclick: () => { app.loadHomeStrategies().then(render); return false; } }, { label: '閉じる', primary: true }] });
   }
   check() {
     try { compile(this.ta.value); this.err.textContent = ''; return true; } catch (e) { this.err.textContent = '⚠ ' + e.message; return false; }
   }
   save() {
+    if (this.cur.kind === 'home') return this.saveHome();
     if (!this.check()) return null;
     const list = this.app.customStrategies();
     let id = this.cur.kind === 'custom' ? this.cur.id : null;
@@ -325,12 +366,18 @@ export class EditorPanel {
     toast('保存しました: ' + nameOf(this.ta.value));
     return id;
   }
-  del() {
+  async del() {
+    if (this.cur.kind === 'home') {
+      if (!confirm(`${this.cur.file} を削除しますか？（ファイルも消えます）`)) return;
+      try { await this.app.deleteHomeStrategy(this.cur.file); this.open({ kind: 'new' }, TEMPLATE); } catch (e) { toast(e.message, 'err'); }
+      return;
+    }
     if (!confirm('このストラテジーを削除しますか？')) return;
     this.app.saveCustomStrategies(this.app.customStrategies().filter((c) => c.id !== this.cur.id));
     this.open({ kind: 'new' }, TEMPLATE);
   }
-  apply() {
+  async apply() {
+    if (this.cur.kind === 'home') { const f = await this.saveHome(); if (f) this.app.selectStrategy('home:' + f, true); return; }
     const id = this.save();
     if (id) this.app.selectStrategy('custom:' + id, true);
   }

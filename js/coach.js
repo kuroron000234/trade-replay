@@ -284,6 +284,7 @@ export class Coach {
     f['STRATEGY_API.md'] = STRATEGY_API;
     for (const p of PRESETS) f[`strategies/preset-${p.id}.js`] = p.code;
     a.customStrategies().forEach((c, i) => { f[`strategies/custom-${i + 1}-${c.id}.js`] = c.code; });
+    if (a.homeInfo) await a.loadHomeStrategies();
     const bars = a.inReplay() ? r.closedBars() : r.bars;
     f['chart/bars.csv'] = 'time,unix,open,high,low,close,volume\n' + bars.map((b) => [fmtISO(b.t), b.t, b.o, b.h, b.l, b.c, b.v ?? ''].join(',')).join('\n');
     f['chart/state.json'] = json({
@@ -302,10 +303,11 @@ export class Coach {
       `- trades.json / trades.csv: 手動・自動売買の全取引の記録（${trades.length} 件。建玉時・決済時の相場状況 ctxEntry/ctxExit、保有中の操作 ops、メモ・タグを含む）`,
       `- sessions.json: リプレイのセッション（${sessions.length} 件）`,
       `- events.json: 操作ログ（注文・損切り変更など。直近 ${events.length} 件）`,
-      '- STRATEGY_API.md: ストラテジーの書き方。strategies/ にプリセットと自作のコード',
+      '- STRATEGY_API.md: ストラテジーの書き方。strategies/ にプリセットと自作（ブラウザに保存したもの）のコード',
+      a.homeInfo ? `- ファイルに保存したストラテジーは ${a.homeInfo.dir}/ にあります（${a.homeStrategies().length} 個）。ユーザーに頼まれたら、そこへ直接 .js を書いて保存して構いません（エディターの「📁 保存済み」に出ます）` : '',
       `- chart/bars.csv: 今のチャートの足（${sym.id}・${r.tf / 60}分足・${bars.length} 本${a.inReplay() ? '。リプレイ中なので現在時刻までの確定足だけ' : ''}）。chart/state.json: 銘柄の設定・口座・現在の状況`,
       a.bt ? `- backtest/: 今チャートで回しているストラテジーのコード・成績・全取引（${a.bt.acc.trades.length} 件）` : '- backtest/: （今はストラテジーを回していないのでありません）',
-    ].join('\n');
+    ].filter(Boolean).join('\n');
     return f;
   }
 

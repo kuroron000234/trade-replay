@@ -63,6 +63,31 @@ class App {
   spread() { return this.accountCfg().spread; }
   customStrategies() { return (this._customs ||= store.get('strategies', [])); }
   saveCustomStrategies(list) { this._customs = list; store.set('strategies', list); this.tester.renderHead(); }
+  // ---------- ~/trade-strategies に保存したストラテジー（Cloud Shell 版のサーバーがあるときだけ） ----------
+  homeStrategies() { return this._home || []; }
+  async homeApi(path, body) {
+    const r = await fetch('api/strategies' + path, body ? { method: 'POST', headers: { 'X-Trade-Replay': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { headers: { 'X-Trade-Replay': '1' }, cache: 'no-store' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'サーバーエラー (' + r.status + ')');
+    return j;
+  }
+  async loadHomeStrategies() {
+    try { const j = await this.homeApi(''); this.homeInfo = { dir: j.dir }; this._home = j.items; }
+    catch { this.homeInfo = null; this._home = []; }
+    this.tester?.renderHead();
+    this.editor?.renderBar();
+    return this._home;
+  }
+  async saveHomeStrategy(code, file) {
+    const j = await this.homeApi('/save', { code, file: file || undefined, name: compile(code).name });
+    await this.loadHomeStrategies();
+    return j.file;
+  }
+  async deleteHomeStrategy(file) {
+    await this.homeApi('/delete', { file });
+    if (this.strat?.key === 'home:' + file) this.selectStrategy(null);
+    await this.loadHomeStrategies();
+  }
 
   // ---------- 起動 ----------
   async init() {
@@ -78,6 +103,7 @@ class App {
     this.cv.on('indicators', () => store.set('inds', this.cv.serialize()));
     this.cv.on('range', (r) => this.onRange(r));
     for (const x of store.get('inds', [{ id: 'volume' }])) this.cv.addIndicator(x.id, x.inputs, x.styles, x);
+    await this.loadHomeStrategies();
     const sk = store.get('strat', null);
     if (sk) this.selectStrategy(sk, false, true);
     this.applySymbolUI();
@@ -273,6 +299,7 @@ class App {
     if (!key) { this.strat = null; this.bt = null; this.runner = null; this.cv.setStrategyPlots(null); this.tester.renderHead(); this.tester.render(); this.fillsKey = ''; return; }
     let code;
     if (key.startsWith('preset:')) code = PRESETS.find((p) => p.id === key.slice(7))?.code;
+    else if (key.startsWith('home:')) code = this.homeStrategies().find((c) => c.file === key.slice(5))?.code;
     else code = this.customStrategies().find((c) => c.id === key.slice(7))?.code;
     if (!code) { this.selectStrategy(null); return; }
     let compiled = null, error = null;
