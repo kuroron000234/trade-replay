@@ -184,6 +184,7 @@ export class Recorder {
     ctx.decisionSec = r.playing ? 0 : Math.round((Date.now() - this.pausedAt) / 1000);
     ctx.equity = acc.equity();
     ctx.drawings = a.ov.drawings.length;
+    if (ctx.drawings) ctx.lines = a.chartLines?.() ?? null;
     ctx.indicatorsShown = a.cv.inds.map((x) => x.def.short);
     if (kind === 'auto') ctx.strategy = a.strat?.compiled?.name;
     return ctx;
@@ -315,7 +316,7 @@ export function toAIText(trades, sessions, { title = 'トレード記録', limit
     trades.length > list.length ? `- 件数が多いため、直近 ${list.length} 件（全 ${trades.length} 件中）を載せています。上の集計は全件です。` : '',
     '',
     '## 各取引（JSON Lines）',
-    '各項目: dir=売買, R=損切り幅を1とした損益, mfe/mae=保有中の最大含み益/損（金額）, pnlPctEquity=口座に対する損益%, entryReason/exitReason, initSL=最初の損切り, e=エントリー時の相場状況（rsi14, devSMA20=SMA20からの乖離%, trend=MA20とMA50の関係, atrPct, bbPctB, ret5/ret20=直近5/20本の騰落%, rangePos20=直近20本の高安の中の位置0〜1, volRatio=出来高/平均, decisionSec=止めて考えた秒数, speed=再生速度[秒/秒]）, ops=保有中の操作, tags, note',
+    '各項目: dir=売買, R=損切り幅を1とした損益, mfe/mae=保有中の最大含み益/損（金額）, pnlPctEquity=口座に対する損益%, entryReason/exitReason, initSL=最初の損切り, e=エントリー時の相場状況（rsi14, devSMA20=SMA20からの乖離%, trend=MA20とMA50の関係, atrPct, bbPctB, ret5/ret20=直近5/20本の騰落%, rangePos20=直近20本の高安の中の位置0〜1, volRatio=出来高/平均, decisionSec=止めて考えた秒数, speed=再生速度[秒/秒]）, ops=保有中の操作, lines=エントリー時にチャートに描いてあった線（type, 線の値 v, 現在値が線の上 above/下 below, 向き dir, 接触回数 touch。水平線は p）, tags, note',
     '```jsonl',
     ...list.map((t) => JSON.stringify({
       sym: t.sym, tf: t.tf, acc: t.acc, dir: t.dir, entryTime: iso(t.entryT), exitTime: iso(t.exitT), holdMin: Math.round(t.holdSec / 60),
@@ -323,6 +324,7 @@ export function toAIText(trades, sessions, { title = 'トレード記録', limit
       mfe: +(t.mfe || 0).toFixed(2), mae: +(t.mae || 0).toFixed(2), entryReason: t.entryReason, exitReason: t.exitReason, initSL: t.initSL, initTP: t.initTP,
       marginPct: t.marginPct == null ? null : +t.marginPct.toFixed(1),
       e: t.ctxEntry && Object.fromEntries(CTX_KEYS.filter((k) => t.ctxEntry[k] != null).map((k) => [k, t.ctxEntry[k]])),
+      lines: t.ctxEntry?.lines?.length ? t.ctxEntry.lines.map((d) => ({ type: d.type, v: d.valueNow, p: d.price, pos: d.priceVsLine || d.priceVsBox, dir: d.direction, touch: d.touches, lo: d.low, hi: d.high })).map((d) => Object.fromEntries(Object.entries(d).filter(([, v]) => v != null))) : undefined,
       ops: (t.ops || []).map((o) => o.type + (o.data?.to != null ? ':' + o.data.to : '')).join(',') || undefined,
       tags: t.tags?.length ? t.tags : undefined, note: t.note || undefined, strategy: t.strategy || undefined,
     })),

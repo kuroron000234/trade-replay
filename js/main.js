@@ -12,6 +12,7 @@ import { TradingPanel, TesterPanel, EditorPanel, Ticket } from './panels.js';
 import { Recorder } from './journal.js';
 import { JournalPanel } from './journal-ui.js';
 import { Coach } from './coach.js';
+import { chartShareCompact } from './chartshare.js';
 
 const DEFAULTS = {
   crypto: { balance: 10000, leverage: 10, fee: 0.05, stopOut: 50 },
@@ -51,6 +52,7 @@ class App {
   // ---------- 状態 ----------
   accounts() { return { manual: this.manual, strategy: this.autoOn ? this.auto : null }; }
   inReplay() { return this.replay.mode === 'replay'; }
+  chartLines() { return chartShareCompact(this); }
   canTrade() { return this.inReplay() && !!this.manual; }
   price() { return this.replay.lastPrice ?? null; }
   clock() { return this.inReplay() ? { T: this.replay.T } : null; }
@@ -467,7 +469,7 @@ class App {
 
   bindOverlay() {
     const ov = this.ov;
-    ov.on('changed', (list) => { store.set('draw.' + this.sym.id, list); this.recorder.op('drawings', { count: list.length, types: list.map((d) => d.type).join(',') }, 'app'); });
+    ov.on('changed', (list) => { store.set('draw.' + this.sym.id, list); this.recorder.op('drawings', { count: list.length, types: list.map((d) => d.type).join(','), lines: list.length <= 30 ? this.chartLines() : null }, 'app'); });
     ov.on('tool', (t) => document.querySelectorAll('#tools .tool').forEach((b) => b.classList.toggle('on', b.dataset.tool === t)));
     ov.on('pickStart', (t) => this.startReplay(alignTF(t, this.tf, this.off()) + this.tf));
     ov.on('pickCancel', () => this.cancelPick());

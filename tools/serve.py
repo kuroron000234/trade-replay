@@ -5,7 +5,7 @@
 #   Claude は普段の Claude Code と同じツールを auto モード（安全な操作は自動で許可）で使える。
 #   ブラウザから届いた記録やチャートは作業フォルダの data/ に書き出して読ませる
 # - /api/strategies: ストラテジーを ~/trade-strategies/*.js に保存・読み込み（Cloud Shell 版だけの機能）
-import http.server, json, os, re, subprocess, sys, shutil, threading
+import base64, http.server, json, os, re, subprocess, sys, shutil, threading
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 os.chdir(ROOT)
@@ -20,6 +20,7 @@ SYSTEM, RULES_SYSTEM = PROMPTS['coach'] + PROMPTS['workspace'], PROMPTS['rules']
 DATA_DIR = os.path.join(COACH_CWD, 'data')
 SAFE_PATH = re.compile(r'^[\w\-]+(/[\w\-]+)*\.\w+$')
 WRITE_LOCK = threading.Lock()
+PNG_PREFIX = 'data:image/png;base64,'  # チャートの画像はブラウザから data URL で届く
 
 
 def write_workspace(files):
@@ -33,6 +34,14 @@ def write_workspace(files):
                 continue
             path = os.path.join(DATA_DIR, *name.split('/'))
             os.makedirs(os.path.dirname(path), exist_ok=True)
+            if name.endswith('.png') and text.startswith(PNG_PREFIX):
+                try:
+                    data = base64.b64decode(text[len(PNG_PREFIX):], validate=True)
+                except ValueError:
+                    continue
+                with open(path, 'wb') as f:
+                    f.write(data)
+                continue
             with open(path, 'w', encoding='utf-8') as f:
                 f.write(text)
 

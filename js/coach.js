@@ -5,6 +5,7 @@ import { el, store, toast, fmtNum, fmtTime } from './util.js';
 import { toAIText, marketContext, summarize, toCSV, jdb, fmtISO } from './journal.js';
 import { STRATEGY_API, PRESETS, compile } from './strategy.js';
 import { modal } from './ui.js';
+import { chartShare, chartShareText, chartScreenshot } from './chartshare.js';
 
 export const MODELS = [
   ['', 'Claude Code の既定モデル'],
@@ -193,7 +194,7 @@ export class Coach {
       m ? `- 口座: 残高 ${fmtNum(m.balance, 2)} ${sym.quote}、有効証拠金 ${fmtNum(m.equity(), 2)}、レバレッジ ${m.cfg.leverage}倍` : '',
       p?.qty ? `- 保有: ${p.qty > 0 ? '買い' : '売り'} ${Math.abs(p.qty)} @ ${p.avg}、損切り ${p.sl ?? 'なし'}、利確 ${p.tp ?? 'なし'}、評価損益 ${fmtNum(m.unrealized(), 2)}` : '- 保有: なし',
       m?.orders.length ? `- 待機注文: ${m.orders.map((o) => `${o.side > 0 ? '買' : '売'}${o.type === 'limit' ? '指値' : '逆指値'} ${o.price}`).join(', ')}` : '',
-      a.ov.drawings.length ? `- チャートに引いた線: ${a.ov.drawings.filter((d) => d.type === 'hline' || d.type === 'hray').map((d) => fmtNum(d.pts[0].p, sym.digits)).join(', ') || 'トレンドライン等 ' + a.ov.drawings.length + ' 本'}` : '',
+      chartShareText(a),
     ];
     if (withBars) {
       const recent = bars.slice(-60).map((b) => [fmtTime(b.t).slice(5), b.o, b.h, b.l, b.c].join(' '));
@@ -291,6 +292,9 @@ export class Coach {
       symbol: sym, timeframeMinutes: r.tf / 60, inReplay: a.inReplay(), replayTime: a.inReplay() ? fmtISO(r.T) : null, lastPrice: r.lastPrice,
       account: a.accountCfg(), live: a.inReplay() ? this.liveState() : null, strategy: a.strat ? { name: a.strat.compiled?.name, inputs: a.strat.inputs, error: a.strat.error || null } : null,
     });
+    try { f['chart/drawings.json'] = json(chartShare(a)); } catch (e) { f['chart/drawings.json'] = json({ error: String(e) }); }
+    const shot = chartScreenshot(a);
+    if (shot) f['chart/screenshot.png'] = shot;
     if (a.strat && a.bt) {
       f['backtest/code.js'] = a.strat.code;
       f['backtest/result.json'] = json({ name: a.strat.compiled?.name, inputs: a.strat.inputs, symbol: sym.id, timeframeMinutes: r.tf / 60, bars: a.bt.bars.length,
@@ -306,6 +310,9 @@ export class Coach {
       '- STRATEGY_API.md: ストラテジーの書き方。strategies/ にプリセットと自作（ブラウザに保存したもの）のコード',
       a.homeInfo ? `- ファイルに保存したストラテジーは ${a.homeInfo.dir}/ にあります（${a.homeStrategies().length} 個）。ユーザーに頼まれたら、そこへ直接 .js を書いて保存して構いません（エディターの「📁 保存済み」に出ます）` : '',
       `- chart/bars.csv: 今のチャートの足（${sym.id}・${r.tf / 60}分足・${bars.length} 本${a.inReplay() ? '。リプレイ中なので現在時刻までの確定足だけ' : ''}）。chart/state.json: 銘柄の設定・口座・現在の状況`,
+      `- chart/drawings.json: ユーザーがチャートに描いた線・図形（${a.ov.drawings.length} 個）の種類・各点の時刻と価格・向き・傾き・今の時刻での線の値・接触回数など、と表示中のインジケーターの設定と値。text に日本語の説明`,
+      shot ? '- chart/screenshot.png: 送信した瞬間のチャート画面の画像（ローソク足・インジケーター・描画）。Read で見られます' : '',
+      '- trades.json の ctxEntry.lines / ctxExit.lines: 建玉時・決済時にチャートにあった線（drawings.json と同じ形）',
       a.bt ? `- backtest/: 今チャートで回しているストラテジーのコード・成績・全取引（${a.bt.acc.trades.length} 件）` : '- backtest/: （今はストラテジーを回していないのでありません）',
     ].filter(Boolean).join('\n');
     return f;
@@ -320,6 +327,8 @@ export class Coach {
       `- 銘柄 ${sym.id}（${sym.type === 'fx' ? 'FX、1pips = ' + sym.pip : '暗号資産'}、価格の桁 ${sym.digits}、数量の刻み ${sym.qtyStep}、注文パネルの既定数量 ${sym.qty}）`,
       `- 時間足 ${a.replay.tf / 60} 分、チャート上の足 ${n} 本（${first ? fmtTime(first.t) : ''} 〜 ${last ? fmtTime(last.t) : ''}）`,
       `- 口座: 初期資金 ${cfg.balance.toLocaleString()} ${sym.quote}、レバレッジ ${cfg.leverage} 倍${cfg.spread ? '、スプレッド ' + cfg.spread : ''}${cfg.fee ? '、手数料 ' + cfg.fee * 100 + '%' : ''}`,
+      chartShareText(a),
+      '- 描いた線の詳しい値は data/chart/drawings.json、画面の画像は data/chart/screenshot.png にあります',
     ].join('\n');
   }
   startRules() {

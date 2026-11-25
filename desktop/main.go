@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -464,6 +465,8 @@ func handleCoach(w http.ResponseWriter, r *http.Request) {
 var safePath = regexp.MustCompile(`^[\w\-]+(/[\w\-]+)*\.\w+$`)
 var workspaceMu sync.Mutex
 
+const pngPrefix = "data:image/png;base64,"
+
 // ブラウザから届いた記録やチャートを作業フォルダの data/ に書き出す（毎回作り直す）
 func writeWorkspace(files map[string]string) error {
 	if files == nil {
@@ -481,7 +484,16 @@ func writeWorkspace(files map[string]string) error {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+		data := []byte(text)
+		// チャートの画像はブラウザから data URL で届く
+		if strings.HasSuffix(name, ".png") && strings.HasPrefix(text, pngPrefix) {
+			b, err := base64.StdEncoding.DecodeString(text[len(pngPrefix):])
+			if err != nil {
+				continue
+			}
+			data = b
+		}
+		if err := os.WriteFile(p, data, 0o644); err != nil {
 			return err
 		}
 	}

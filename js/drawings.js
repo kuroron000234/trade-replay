@@ -15,7 +15,7 @@ export const TOOLS = [
   { id: 'short', label: 'ショートポジション', pts: 1 },
   { id: 'measure', label: '計測（Shift+ドラッグでも可）', pts: 2 },
 ];
-const FIB = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
+export const FIB = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
 const FIB_COL = ['#787b86', '#f23645', '#ff9800', '#4caf50', '#089981', '#00bcd4', '#787b86'];
 export const COLORS = ['#2962ff', '#f23645', '#089981', '#ff9800', '#ab47bc', '#ffeb3b', '#00bcd4', '#d1d4dc'];
 
