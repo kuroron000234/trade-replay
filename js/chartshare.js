@@ -128,7 +128,7 @@ function describe(d, cv, ctx, sym) {
 // 表示中のインジケーターと今の値
 function indicators(app) {
   const cv = app.cv;
-  const n = cv.view?.length || 0;
+  const n = cv.all?.length || cv.view?.length || 0; // インジケーターの値は全部の足の番号
   return cv.inds.filter((i) => i.visible).map((ind) => {
     const vals = {};
     for (const p of ind.def.plots) {

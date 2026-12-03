@@ -225,6 +225,7 @@ class App {
     r.on('reset', () => {
       this.cv.tf = r.tf;
       this.cv.off = this.off();
+      this.cv.resetWindow();
       const t0 = performance.now();
       this.cv.setBars(r.view, 0, true);
       this.fullCost = performance.now() - t0;
@@ -250,15 +251,19 @@ class App {
     r.on('prepend', (n) => {
       const ts = this.cv.chart.timeScale();
       const vr = ts.getVisibleLogicalRange();
+      // 読み込みの間に古い足をチャートから外していたら、チャートに渡す範囲は変わらない（番号だけずらす）
+      const inWin = !this.cv.base;
+      if (!inWin) { this.cv.base += n; this.cv.prevLen = (this.cv.prevLen ?? 0) + n; }
       this.cv.setBars(r.view, 0, true);
-      if (vr) ts.setVisibleLogicalRange({ from: vr.from + n, to: vr.to + n });
+      if (vr && inWin) ts.setVisibleLogicalRange({ from: vr.from + n, to: vr.to + n });
       this.resetRunners();
     });
     r.on('ended', () => { toast('データの最後まで再生しました'); this.updateReplayBar(); });
     r.on('error', (e) => toast(e.message, 'err'));
   }
   onRange(r) {
-    if (r && r.from < 30 && !this.replay.loadingOlder) this.replay.loadOlder().catch(() => {});
+    // チャートに渡していない古い足があれば先にそれを足し、無ければ過去のデータを読み込む
+    if (r && r.from < 30 && !this.cv.expandLeft() && !this.replay.loadingOlder) this.replay.loadOlder().catch(() => {});
   }
 
   // ---------- リプレイ ----------
@@ -554,6 +559,7 @@ class App {
     this.cv.chart.timeScale().scrollToRealTime();
   }
   scrollToTime(t1, t2) {
+    this.cv.includeTime(t1);
     const a = this.cv.timeToLogical(t1), b = this.cv.timeToLogical(t2);
     if (a == null) return;
     const pad = Math.max(20, (b - a) * 0.6);

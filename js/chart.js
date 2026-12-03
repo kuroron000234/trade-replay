@@ -12,6 +12,9 @@ export const CHART_TYPES = [
   { id: 'ha', label: '平均足' }, { id: 'line', label: 'ライン' }, { id: 'area', label: 'エリア' },
 ];
 
+// チャートに渡す足の本数（WIN）。WIN_SLACK 本増えるごとに古い側を外す
+const WIN = 3000, WIN_SLACK = 1000;
+
 export class ChartView extends Emitter {
   constructor(container) {
     super();
@@ -28,7 +31,9 @@ export class ChartView extends Emitter {
     });
     this.type = 'candle';
     this.digits = 2;
-    this.view = [];
+    this.view = [];   // チャートに渡している足（全体 all の base 番目から後ろ）。論理インデックスはこちら基準
+    this.all = [];
+    this.base = null;
     this.inds = [];
     this.stratPlots = new Map();
     this.markersData = [];
@@ -90,28 +95,76 @@ export class ChartView extends Emitter {
     this.ha.length = v.length;
   }
 
-  // view: 表示する足。from 以降が変わった（structural なら全体を描き直す）
-  setBars(view, from = 0, structural = true) {
+  // all: すべての足。from 以降が変わった（structural なら全体を描き直す）。
+  // インジケーターは全部の足で計算し、チャート（lightweight-charts）には直近 WIN 本ほどだけ渡す。
+  // 足が数万本になると、チャートへの入れ直し・描画が本数に比例して重くなるため
+  setBars(all, from = 0, structural = true) {
     const prevLen = this.prevLen ?? 0;
-    this.view = view;
-    const n = view.length;
+    this.all = all;
+    const n = all.length;
     if (structural || from < prevLen - 1 || from > n) from = 0;
     this.S.off = this.off; this.S.tf = this.tf;
-    this.S.sync(view, from);
-    if (this.type === 'ha') this.calcHA(from);
+    this.S.sync(all, from);
     for (const ind of this.inds) this.calcInd(ind, from);
-    if (from === 0) this.full();
-    else {
-      for (let i = from; i < n; i++) this.main.update(this.point(view[i], i));
+    let shift = 0;
+    if (this.base == null || this.base > Math.max(0, n - 1)) this.base = Math.max(0, n - WIN);
+    else if (n - this.base > WIN + WIN_SLACK && this.atRight()) {
+      // 最新の足を見ているときだけ、古い足をチャートから外す（過去を見ている最中は外さない）
+      shift = n - WIN - this.base;
+      this.base += shift;
+      from = 0;
+    }
+    if (from < this.base) from = 0;
+    if (from === 0) {
+      const vr = shift ? this.chart.timeScale().getVisibleLogicalRange() : null;
+      this.view = all.slice(this.base);
+      this.full();
+      if (vr) {
+        // 最新の足が見えていたら、増えた本数だけ進めて最新の足を追い続ける
+        const d = vr.to >= prevLen - (this.base - shift) - 1 ? n - prevLen : 0;
+        this.chart.timeScale().setVisibleLogicalRange({ from: vr.from - shift + d, to: vr.to - shift + d });
+      }
+      if (shift) this.shiftedAt = performance.now();
+    } else {
+      const b = this.base, v = this.view;
+      for (let i = from; i < n; i++) v[i - b] = all[i];
+      v.length = n - b;
+      if (this.type === 'ha') this.calcHA(from - b);
+      for (let i = from; i < n; i++) this.main.update(this.point(v[i - b], i - b));
       for (const ind of this.inds) this.pushInd(ind, from);
     }
     this.prevLen = n;
-    this.lastIdx = n - 1;
-    if (!this.hoverIdx) this.updateLegend(n - 1);
+    this.lastIdx = this.view.length - 1;
+    if (!this.hoverIdx) this.updateLegend(this.view.length - 1);
     this.emit('bars');
+  }
+  // 表示範囲の右端が最新の足の近くにあるか
+  atRight() {
+    const vr = this.chart.timeScale().getVisibleLogicalRange();
+    return !vr || vr.from > this.view.length - WIN + 50;
+  }
+  // 次に読み込む足は新しい銘柄・時間足のもの。チャートに渡す範囲を決め直す
+  resetWindow() { this.base = null; }
+  // 左へスクロールしてチャートに渡していない古い足に近づいたら、渡す範囲を広げる。広げたら true
+  expandLeft() {
+    if (!this.base) return false;
+    // 古い足を外した直後は、入れ直しの途中の表示範囲が届くことがあるので広げない
+    if (performance.now() - (this.shiftedAt || 0) < 500) return true;
+    const cur = this.chart.timeScale().getVisibleLogicalRange();
+    if (!cur || cur.from >= 30) return true;
+    const k = Math.min(this.base, WIN_SLACK * 2);
+    const ts = this.chart.timeScale();
+    const vr = ts.getVisibleLogicalRange();
+    this.base -= k;
+    this.view = this.all.slice(this.base);
+    this.full();
+    if (vr) ts.setVisibleLogicalRange({ from: vr.from + k, to: vr.to + k });
+    this.emit('bars');
+    return true;
   }
   full() {
     const v = this.view;
+    for (const ind of this.inds) ind.pushedLen = null;
     if (this.type === 'ha') this.calcHA(0);
     this.main.setData(v.map((b, i) => this.point(b, i)));
     for (const ind of this.inds) this.pushInd(ind, 0);
@@ -121,24 +174,34 @@ export class ChartView extends Emitter {
   }
 
   // 時刻（UTC 秒）⇔ 論理インデックス（足の外は時間足で外挿）
+  // 論理インデックスはチャートに渡している足（view）が基準。それより古い足も all から正しく求める
   timeToLogical(t) {
-    const v = this.view;
+    const v = this.all.length ? this.all : this.view;
     if (!v.length) return null;
-    const tf = this.tf;
-    if (t >= v[v.length - 1].t) return v.length - 1 + (t - v[v.length - 1].t) / tf;
-    if (t <= v[0].t) return (t - v[0].t) / tf;
+    const tf = this.tf, b0 = v === this.all ? this.base || 0 : 0;
+    if (t >= v[v.length - 1].t) return v.length - 1 - b0 + (t - v[v.length - 1].t) / tf;
+    if (t <= v[0].t) return (t - v[0].t) / tf - b0;
     const i = lowerIdx(v, t);
     const a = v[i], b = v[i + 1];
-    return i + Math.min(1, (t - a.t) / Math.max(tf, b.t - a.t));
+    return i - b0 + Math.min(1, (t - a.t) / Math.max(tf, b.t - a.t));
   }
   logicalToTime(l) {
-    const v = this.view;
+    const v = this.all.length ? this.all : this.view;
     if (!v.length) return null;
+    l += v === this.all ? this.base || 0 : 0;
     const n = v.length;
     if (l >= n - 1) return v[n - 1].t + (l - (n - 1)) * this.tf;
     if (l <= 0) return v[0].t + l * this.tf;
     const i = Math.floor(l);
     return v[i].t + (l - i) * this.tf;
+  }
+  // 時刻 t の足がチャートに渡す範囲に入るようにする（取引の場所へ移動するときなど）
+  includeTime(t, margin = 200) {
+    if (!this.base || !this.all.length || t >= this.all[this.base].t) return;
+    this.base = Math.max(0, lowerIdx(this.all, t) - margin);
+    this.view = this.all.slice(this.base);
+    this.full();
+    this.emit('bars');
   }
   xOfLogical(l) {
     const ts = this.chart.timeScale();
@@ -212,28 +275,29 @@ export class ChartView extends Emitter {
     try { ind.def.calc(this.S, ind.inputs, ind.out, from, n); ind.error = null; } catch (e) { ind.error = e.message; }
     for (const p of ind.def.plots) if (ind.out[p.k]) ind.out[p.k].length = n;
   }
+  // i, j は全体（all）の番号。チャートに渡していない足（base より前）は null
   plotPoint(ind, p, k, i, shift) {
     const val = ind.out[p.k]?.[i];
     const j = i + shift;
-    const n = this.view.length;
+    const a = this.all, n = a.length;
     let t;
-    if (j < 0) return null;
-    if (j < n) t = this.view[j].t;
-    else t = this.view[n - 1].t + (j - n + 1) * this.tf;
+    if (j < this.base || j < 0) return null;
+    if (j < n) t = a[j].t;
+    else t = a[n - 1].t + (j - n + 1) * this.tf;
     if (!(val === val) || val == null) return { time: ct(t) };
     const pt = { time: ct(t), value: val };
     if (p.colorFn) pt.color = p.colorFn(i, ind.out, this.S);
     return pt;
   }
-  // view[a-1] から view[n-1] まで時間足の間隔で並んでいるか
+  // all[a-1] から all[n-1] まで時間足の間隔で並んでいるか
   contiguous(a, n) {
-    const v = this.view;
+    const v = this.all;
     if (a < 1 || a > n) return a === n;
     for (let i = a; i < n; i++) if (v[i].t !== v[i - 1].t + this.tf) return false;
     return true;
   }
   pushInd(ind, from) {
-    const n = this.view.length;
+    const n = this.all.length;
     ind.def.plots.forEach((p, k) => {
       const s = ind.series[k];
       if (!s) return;
@@ -242,7 +306,7 @@ export class ChartView extends Emitter {
       // 新しい足の時刻が外挿と違う（週末などの隙間）ときだけ全部描き直し、ほかは変わった点だけ直す（毎回描き直すと重い）
       if (from === 0 || (shift > 0 && !this.contiguous(ind.pushedLen ?? 0, n))) {
         const data = [];
-        for (let i = 0; i < n; i++) { const pt = this.plotPoint(ind, p, k, i, shift); if (pt) data.push(pt); }
+        for (let i = Math.max(0, this.base - shift); i < n; i++) { const pt = this.plotPoint(ind, p, k, i, shift); if (pt) data.push(pt); }
         s.setData(data);
       } else {
         for (let i = from; i < n; i++) { const pt = this.plotPoint(ind, p, k, i, shift); if (pt) s.update(pt, shift < 0); }
@@ -325,9 +389,10 @@ export class ChartView extends Emitter {
         if (sub) this.layoutPanes();
       }
       const data = [];
-      const n = Math.min(v.length, pl.vals.length);
+      const b = this.base || 0;
+      const n = Math.min(v.length, pl.vals.length - b);
       for (let i = 0; i < n; i++) {
-        const x = pl.vals[i];
+        const x = pl.vals[i + b];
         data.push(x === x && x != null ? { time: ct(v[i].t), value: x } : { time: ct(v[i].t) });
       }
       s.setData(data);
@@ -389,15 +454,16 @@ export class ChartView extends Emitter {
     const pct = (chg / (pb ? pb.c : b.o)) * 100;
     const cls = b.c >= b.o ? 'up' : 'dn';
     this.legOHLC.innerHTML = `<span>始<i class="${cls}">${fmtNum(b.o, d)}</i></span><span>高<i class="${cls}">${fmtNum(b.h, d)}</i></span><span>安<i class="${cls}">${fmtNum(b.l, d)}</i></span><span>終<i class="${cls}">${fmtNum(b.c, d)}</i></span><span><i class="${chg >= 0 ? 'up' : 'dn'}">${chg >= 0 ? '+' : ''}${fmtNum(chg, d)} (${chg >= 0 ? '+' : ''}${pct.toFixed(2)}%)</i></span>`;
+    const g = i + (this.base || 0); // インジケーターの値は全体の番号
     for (const ind of this.inds) {
       if (!ind.valEl) continue;
       ind.valEl.innerHTML = ind.def.plots.map((p, k) => {
         const shift = p.shift ? p.shift(ind.inputs) : 0;
-        const val = ind.out[p.k]?.[i - shift];
+        const val = ind.out[p.k]?.[g - shift];
         if (!ind.styles[k].visible) return '';
         const prec = ind.def.overlay && !ind.def.volume ? d : 2;
         const txt = val === val && val != null ? (ind.def.volume ? fmtCompact(val) : fmtNum(val, prec)) : '∅';
-        return `<i style="color:${p.colorFn ? (ind.out[p.k] ? p.colorFn(Math.max(0, i - shift), ind.out, this.S) : ind.styles[k].color) : ind.styles[k].color}">${txt}</i>`;
+        return `<i style="color:${p.colorFn ? (ind.out[p.k] ? p.colorFn(Math.max(0, g - shift), ind.out, this.S) : ind.styles[k].color) : ind.styles[k].color}">${txt}</i>`;
       }).join(' ');
     }
   }
