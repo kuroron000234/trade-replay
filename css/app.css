@@ -305,4 +305,4 @@ kbd { background: var(--bg); border: 1px solid var(--border); border-radius: 3px
 .pf-row { cursor: pointer; }
 .pf-right td.num { text-align: right; }
 .pf-notes { padding: 6px 10px; font-size: 11px; color: var(--sub); border-top: 1px solid var(--border); }
-@media (max-width: 800px) { .pf-body { grid-template-columns: 1fr; } .pf-left { border-right: none; } }
+@media (max-width: 800px) { .pf-body { display: block; overflow: auto; } .pf-left { border-right: none; min-height: 0; } .pf-left .pf-eq { flex: none; height: 200px; } .pf-right { overflow: visible; border-top: 1px solid var(--border); } }

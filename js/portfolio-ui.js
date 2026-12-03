@@ -201,7 +201,7 @@ export class PortfolioPanel {
       }
       this.right.append(el('div', { class: 'tbl-wrap' }, el('table', { class: 'tbl' }, el('thead', {}, el('tr', {}, ...['銘柄', '方向', '割合', '金額', '資金調達率 7日・年率'].map((x) => el('th', {}, x)))), tb)));
     }
-    const notes = [...r.events, ...r.logs].filter((x) => x.t <= Math.round(t / 86400) - P.d0).slice(-6);
+    const notes = [...r.logs].filter((x) => x.t <= Math.round(t / 86400) - P.d0).sort((a, b) => a.t - b.t).slice(-6);
     if (notes.length) this.right.append(el('div', { class: 'pf-notes' }, ...notes.map((x) => el('div', {}, `${ymd(P.dates[x.t])} ${x.msg}`))));
   }
   async openChart(sym, t) {
