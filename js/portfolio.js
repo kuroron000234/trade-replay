@@ -175,7 +175,7 @@ function makeApi(P, ctx) {
     },
     target(sym, w) { if (Number.isFinite(w)) ctx.tgt[sym] = w; },
     targets(obj) { ctx.tgt = {}; for (const k in obj) api.target(k, obj[k]); },
-    withdraw(amount) { const a = Math.max(0, Math.min(amount, ctx.eq)); ctx.eq -= a; ctx.withdrawn += a; ctx.events.push({ t: ctx.t, msg: `${a.toFixed(0)} を引き出し` }); },
+    withdraw(amount) { const a = Math.max(0, Math.min(amount, ctx.eq)); ctx.eq -= a; ctx.withdrawn += a; ctx.peak = Math.max(ctx.eq, ctx.peak - a); ctx.events.push({ t: ctx.t, msg: `${a.toFixed(0)} を引き出し` }); },
     log(msg) { ctx.logs.push({ t: ctx.t, msg: String(msg) }); },
   };
   return api;
@@ -250,10 +250,13 @@ export function perf(eq, dates) {
 // ---------------- プリセット ----------------
 const FT = `const name = 'FADE×TREND';
 // Claude の暗号資産戦略。① 資金調達率の逆張り ＋ ② BTC トレンド を同じリスクで持ち、全体を倍率で拡大する。
-// 倍率 1.6 = 攻め設定（年率50%の値動き）、4.2 = 4倍狙い（元本の4倍で利確して引き出し、30%で撤退）。
+// 倍率 1.6 = 攻め設定（年率50%の値動き）、4.2 = 4倍狙い。
+// 利益が出たら一部を元本に足し（雪だるま）、残りを引き出して確定する（引き出した分は二度と賭けない）。
 const inputs = {
-  mult:    { label: '倍率（攻め 1.6 / 4倍狙い 4.2）', value: 1.6, step: 0.1 },
-  moon:    { label: '4倍狙いのルール（1/0）', value: 0 },
+  mult:    { label: '倍率（攻め 1.6 / 4倍級 4.2）', value: 1.6, step: 0.1 },
+  harvestAt:{ label: '利益の分配: 元本より何%増えたら（0=しない）', value: 100, step: 10 },
+  reinvest:{ label: '利益のうち元本に足す%（残りは利確）', value: 50, step: 10 },
+  stopAt:  { label: '撤退: 元本の何%まで減ったら（0=しない）', value: 0, step: 10 },
   ddCtrl:  { label: '高値から−25%でリスク半分（1/0）', value: 1 },
   half:    { label: 'BTC 下降時のショートの大きさ', value: 0.5, step: 0.1 },
   grossCap:{ label: '合計レバレッジ上限', value: 4.5, step: 0.5 },
@@ -262,13 +265,16 @@ const NS = [15, 20, 30], LS = [3, 7, 14];
 
 function onDay(p, inp) {
   const st = p.state;
-  // ---- 4倍狙い: 元本の4倍で利確（元本以外を引き出す）、30%で撤退 ----
-  if (inp.moon) {
-    if (st.stake == null) st.stake = p.equity;
-    if (st.out) return;                                   // 撤退後は何もしない
-    if (p.equity >= st.stake * 4) { p.withdraw(p.equity - st.stake); p.log('4倍に到達。元本以外を引き出して再開'); }
-    if (p.equity <= st.stake * 0.3) { st.out = true; p.log('元本の30%まで減ったので撤退'); return; }
+  // ---- 利益の分配: 元本より harvestAt% 増えたら、利益の reinvest% を元本に足し（雪だるま）、残りを引き出す（利確・戻さない）----
+  if (st.basis == null) st.basis = p.equity;
+  if (st.out) return;                                   // 撤退後は何もしない
+  if (inp.harvestAt > 0 && p.equity >= st.basis * (1 + inp.harvestAt / 100)) {
+    const profit = p.equity - st.basis, take = profit * (1 - inp.reinvest / 100);
+    if (take > 0) p.withdraw(take);
+    p.log('利益 ' + profit.toFixed(0) + ': ' + take.toFixed(0) + ' を利確、' + (profit - take).toFixed(0) + ' を元本へ（元本 ' + p.equity.toFixed(0) + '）');
+    st.basis = p.equity;
   }
+  if (inp.stopAt > 0 && p.equity <= st.basis * inp.stopAt / 100) { st.out = true; p.log('元本 ' + st.basis.toFixed(0) + ' の' + inp.stopAt + '%まで減ったので撤退'); return; }
   // ---- ① 資金調達率の逆張り: 高いほどショート、低いほどロング（順位に比例、9通りの平均）----
   const sD = {}; let combos = 0;
   for (const N of NS) {
@@ -289,19 +295,19 @@ function onDay(p, inp) {
   const wA = (sig > 0 ? sig : sig * inp.half) * 0.5 / p.vol('BTCUSDT', 30, 0.2);
   // ---- 合計と倍率 ----
   let m = inp.mult;
-  if (inp.ddCtrl && !inp.moon && p.equity < p.peak * 0.75) m *= 0.5;
+  if (inp.ddCtrl && p.equity < p.peak * 0.75) m *= 0.5;
   const w = {};
   for (const k in WD) w[k] = 0.5 * WD[k] * m;
   w.BTCUSDT = (w.BTCUSDT || 0) + 0.5 * wA * m;
   let g = 0; for (const k in w) g += Math.abs(w[k]);
-  const cap = inp.moon ? inp.grossCap * 2.5 : inp.grossCap;
+  const cap = inp.grossCap;
   const k2 = g > cap ? cap / g : 1;
   for (const k in w) p.target(k, w[k] * k2);
 }
 `;
 export const PF_PRESETS = [
   { id: 'fadetrend', code: FT.replace("const name = 'FADE×TREND';", "const name = 'FADE×TREND 攻め設定';") },
-  { id: 'fadetrend-moon', code: FT.replace("const name = 'FADE×TREND';", "const name = 'FADE×TREND 4倍狙い';").replace("value: 1.6, step: 0.1 }", "value: 4.2, step: 0.1 }").replace("（1/0）', value: 0 }", "（1/0）', value: 1 }") },
+  { id: 'fadetrend-moon', code: FT.replace("const name = 'FADE×TREND';", "const name = 'FADE×TREND 4倍級';").replace("value: 1.6, step: 0.1 }", "value: 4.2, step: 0.1 }").replace("減ったら（0=しない）', value: 0", "減ったら（0=しない）', value: 30").replace("合計レバレッジ上限', value: 4.5", "合計レバレッジ上限', value: 11.25").replace("（1/0）', value: 1 },\n  half", "（1/0）', value: 0 },\n  half") },
   { id: 'btctrend', code: `const name = 'BTC トレンド（多銘柄の書き方の例）';
 // BTC と ETH を 20/40/80/160 日のトレンドで売買する簡単な例。
 const inputs = { tv: { label: '目標の値動き（年率%）', value: 50, step: 5 } };
