@@ -2,6 +2,7 @@
 import { el, fmtNum, fmtSigned, fmtTime, fmtDur, store, toast, clamp } from './util.js';
 import { tabs, modal, form, menu } from './ui.js';
 import { PRESETS, TEMPLATE, compile } from './strategy.js';
+import { isPortfolio, compilePortfolio, PF_PRESETS } from './portfolio.js';
 import { qtyDigits } from './drawings.js';
 
 export const moneyDigits = (sym) => (sym.quote === 'JPY' ? 0 : 2);
@@ -177,8 +178,8 @@ export class TesterPanel {
     const sel = el('select', { class: 'strat-sel', onchange: (e) => app.selectStrategy(e.target.value || null) },
       el('option', { value: '' }, '— ストラテジーなし —'),
       el('optgroup', { label: 'プリセット' }, ...PRESETS.map((p) => el('option', { value: 'preset:' + p.id, selected: st?.key === 'preset:' + p.id }, nameOf(p.code)))),
-      el('optgroup', { label: '自作' }, ...app.customStrategies().map((c) => el('option', { value: 'custom:' + c.id, selected: st?.key === 'custom:' + c.id }, nameOf(c.code)))),
-      app.homeInfo ? el('optgroup', { label: `ファイル（${app.homeInfo.dir}）` }, ...app.homeStrategies().map((c) => el('option', { value: 'home:' + c.file, selected: st?.key === 'home:' + c.file }, `${nameOf(c.code)}（${c.file}）`))) : '');
+      el('optgroup', { label: '自作' }, ...app.customStrategies().filter((c) => !isPortfolio(c.code)).map((c) => el('option', { value: 'custom:' + c.id, selected: st?.key === 'custom:' + c.id }, nameOf(c.code)))),
+      app.homeInfo ? el('optgroup', { label: `ファイル（${app.homeInfo.dir}）` }, ...app.homeStrategies().filter((c) => !isPortfolio(c.code)).map((c) => el('option', { value: 'home:' + c.file, selected: st?.key === 'home:' + c.file }, `${nameOf(c.code)}（${c.file}）`))) : '');
     this.head.append(sel);
     if (st) {
       this.head.append(...[
@@ -302,7 +303,7 @@ export class EditorPanel {
       el('span', { class: 'muted' }, title + (this.dirty ? ' ●' : '')),
       el('span', { class: 'grow' }),
       el('button', { class: 'btn small', onclick: () => this.help() }, '書き方'),
-      el('button', { class: 'btn small primary', onclick: () => this.apply(), title: 'Ctrl+Enter' }, '▶ 保存してチャートに追加'));
+      el('button', { class: 'btn small primary', onclick: () => this.apply(), title: 'Ctrl+Enter' }, isPortfolio(this.ta.value) ? '▶ 保存してポートフォリオで実行' : '▶ 保存してチャートに追加'));
     void app;
   }
   openMenu(e) {
@@ -310,6 +311,8 @@ export class EditorPanel {
     menu(r.left, r.bottom + 4, [
       { header: 'プリセット' },
       ...PRESETS.map((p) => ({ label: nameOf(p.code), onclick: () => this.open({ kind: 'preset', id: p.id }, p.code) })),
+      '-', { header: 'ポートフォリオ（多銘柄・onDay）' },
+      ...PF_PRESETS.map((p) => ({ label: nameOf(p.code), onclick: () => this.open({ kind: 'new' }, p.code) })),
       '-', { header: '自作' },
       ...(this.app.customStrategies().length ? this.app.customStrategies().map((c) => ({ label: nameOf(c.code), onclick: () => this.open({ kind: 'custom', id: c.id }, c.code) })) : [{ label: '（まだありません）', disabled: true }]),
       ...(this.app.homeInfo ? ['-', { header: `ファイル（${this.app.homeInfo.dir}）` },
@@ -350,7 +353,7 @@ export class EditorPanel {
       list), { width: 720, buttons: [{ label: '再読み込み', onclick: () => { app.loadHomeStrategies().then(render); return false; } }, { label: '閉じる', primary: true }] });
   }
   check() {
-    try { compile(this.ta.value); this.err.textContent = ''; return true; } catch (e) { this.err.textContent = '⚠ ' + e.message; return false; }
+    try { (isPortfolio(this.ta.value) ? compilePortfolio : compile)(this.ta.value); this.err.textContent = ''; return true; } catch (e) { this.err.textContent = '⚠ ' + e.message; return false; }
   }
   save() {
     if (this.cur.kind === 'home') return this.saveHome();
@@ -377,6 +380,11 @@ export class EditorPanel {
     this.open({ kind: 'new' }, TEMPLATE);
   }
   async apply() {
+    if (isPortfolio(this.ta.value)) { // 多銘柄（onDay）はポートフォリオ・タブで動かす
+      const k = this.cur.kind === 'home' ? ((await this.saveHome()) && 'home:' + this.cur.file) : ((this.save()) && 'custom:' + this.cur.id);
+      if (k) { this.app.portfolio.select(k, true); this.app.showBottom(5); }
+      return;
+    }
     if (this.cur.kind === 'home') { const f = await this.saveHome(); if (f) this.app.selectStrategy('home:' + f, true); return; }
     const id = this.save();
     if (id) this.app.selectStrategy('custom:' + id, true);

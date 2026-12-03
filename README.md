@@ -47,3 +47,12 @@ python3 tools/fetch.py ...       # FX データの取得（tools/run.sh を参�
 - チャートには [TradingView Lightweight Charts™](https://github.com/tradingview/lightweight-charts)（Apache License 2.0）を使っています。
 - 暗号資産の価格は Binance の公開データ（data-api.binance.vision）から取得します。FX の価格は Dukascopy の過去データを変換したものです。データの正確さは保証しません。
 - 本ソフトは練習用です。投資助言ではありません。
+
+## ポートフォリオ（多銘柄・資金調達率つき）
+
+下のパネルの「ポートフォリオ」タブで、多銘柄を同時に売買するストラテジーを日足でバックテストし、日ごとに再生できます。
+
+- データ: `data/pf/panel.json.gz`（Binance USDT 無期限先物の暗号資産 673 銘柄、上場廃止込み、2019-09〜2026-12-02 の日足・出来高・資金調達率）。「⟳ 最新に更新」でそれ以降を Binance の公開 API から取り足します。作り直しは `tools/build_pf.py`。
+- プリセット: FADE×TREND（資金調達率の逆張り＋BTC トレンド。攻め設定 / 4倍狙い）、BTC トレンドの例。
+- 自作: エディターで `function onDay(p, inputs)` を書くと、ポートフォリオ・タブで動きます（「書き方」ボタンに API 一覧）。
+- 再生: 資産の曲線をクリック・ドラッグするか「▶ 再生」で日を進めると、その日のポジションが右に出ます。銘柄をクリックするとチャートに表示します。

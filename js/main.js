@@ -9,6 +9,8 @@ import { INDICATORS } from './indicators.js';
 import { compile, StrategyRunner, Backtest, PRESETS } from './strategy.js';
 import { modal, menu, closeMenu, form, tabs, SVG, modalOpen } from './ui.js';
 import { TradingPanel, TesterPanel, EditorPanel, Ticket } from './panels.js';
+import { PortfolioPanel } from './portfolio-ui.js';
+import { isPortfolio, compilePortfolio, PF_PRESETS } from './portfolio.js';
 import { Recorder } from './journal.js';
 import { JournalPanel } from './journal-ui.js';
 import { Coach } from './coach.js';
@@ -64,7 +66,7 @@ class App {
   }
   spread() { return this.accountCfg().spread; }
   customStrategies() { return (this._customs ||= store.get('strategies', [])); }
-  saveCustomStrategies(list) { this._customs = list; store.set('strategies', list); this.tester.renderHead(); }
+  saveCustomStrategies(list) { this._customs = list; store.set('strategies', list); this.tester.renderHead(); this.portfolio?.renderHead(); }
   // ---------- ~/trade-strategies に保存したストラテジー（Cloud Shell 版のサーバーがあるときだけ） ----------
   homeStrategies() { return this._home || []; }
   async homeApi(path, body) {
@@ -78,10 +80,11 @@ class App {
     catch { this.homeInfo = null; this._home = []; }
     this.tester?.renderHead();
     this.editor?.renderBar();
+    this.portfolio?.renderHead();
     return this._home;
   }
   async saveHomeStrategy(code, file) {
-    const j = await this.homeApi('/save', { code, file: file || undefined, name: compile(code).name });
+    const j = await this.homeApi('/save', { code, file: file || undefined, name: (isPortfolio(code) ? compilePortfolio(code) : compile(code)).name });
     await this.loadHomeStrategies();
     return j.file;
   }
@@ -335,7 +338,7 @@ class App {
     if (key.startsWith('preset:')) code = PRESETS.find((p) => p.id === key.slice(7))?.code;
     else if (key.startsWith('home:')) code = this.homeStrategies().find((c) => c.file === key.slice(5))?.code;
     else code = this.customStrategies().find((c) => c.id === key.slice(7))?.code;
-    if (!code) { this.selectStrategy(null); return; }
+    if (!code || isPortfolio(code)) { this.selectStrategy(null); return; }
     let compiled = null, error = null;
     try { compiled = compile(code); } catch (e) { error = e.message; }
     const inputs = {};
@@ -632,9 +635,9 @@ class App {
   buildBottom() {
     const b = $('#bottom');
     const body = el('div', { class: 'bottom-body' });
-    const panes = [0, 1, 2, 3, 4].map((i) => el('div', { class: 'bpane', hidden: i > 0 }));
+    const panes = [0, 1, 2, 3, 4, 5].map((i) => el('div', { class: 'bpane', hidden: i > 0 }));
     body.append(...panes);
-    this.bottomTabs = tabs(['取引パネル', 'ストラテジーテスター', 'ストラテジーエディター', 'トレード記録', 'AI トレーナー'], (i) => {
+    this.bottomTabs = tabs(['取引パネル', 'ストラテジーテスター', 'ストラテジーエディター', 'トレード記録', 'AI トレーナー', 'ポートフォリオ'], (i) => {
       panes.forEach((p, k) => (p.hidden = k !== i));
       b.classList.remove('collapsed');
       store.set('bottomTab', i);
@@ -649,6 +652,7 @@ class App {
     this.editor = new EditorPanel(panes[2], this);
     this.journal = new JournalPanel(panes[3], this);
     this.coach = new Coach(panes[4], this);
+    this.portfolio = new PortfolioPanel(panes[5], this);
     this.coach.offerSetup();
     this.bottomTabs.select(store.get('bottomTab', 0));
     if (store.get('bottomCollapsed', false)) b.classList.add('collapsed');
