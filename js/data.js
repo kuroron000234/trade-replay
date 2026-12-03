@@ -51,6 +51,8 @@ const BINANCE = 'https://data-api.binance.vision/api/v3/klines';
 const BI = { 60: '1m', 180: '3m', 300: '5m', 900: '15m', 1800: '30m', 3600: '1h', 7200: '2h', 14400: '4h', 86400: '1d', 604800: '1w' };
 
 async function klines(symbol, interval, params) {
+  // 時刻は整数のミリ秒で送る（小数があると 400 になる）
+  for (const k of ['startTime', 'endTime']) if (params[k] != null) params = { ...params, [k]: Math.floor(params[k]) };
   const q = new URLSearchParams({ symbol, interval, limit: 1000, ...params });
   for (let i = 0; i < 4; i++) {
     try {
@@ -202,4 +204,32 @@ const fx = {
 };
 
 export const sourceFor = (sym) => (sym.type === 'fx' ? fx : binance);
+
+// リプレイの元になる足（res 秒の足、[from, to)）。60 以外は各足に d（秒）を付ける
+export const BASE_RES = { crypto: [60, 300, 900, 3600, 14400, 86400], fx: [60, 300, 900, 3600] };
+export async function loadBase(sym, res, from, to) {
+  const src = sourceFor(sym);
+  if (res === 60) return src.load1m(sym, from, to);
+  let bars;
+  if (sym.type === 'fx') {
+    if (res === 3600) {
+      const m = await manifest();
+      const h1 = m.pairs[sym.id]?.h1 ? await loadFile(`data/fx/${sym.id}/h1.bin.gz`) : [];
+      const lastH = h1.length ? h1[h1.length - 1].t + 3600 : 0;
+      bars = h1.filter((b) => b.t >= from && b.t < to).map((b) => ({ ...b }));
+      if (to > lastH) bars = bars.concat(aggregate(await src.load1m(sym, Math.max(from, lastH), to), 3600));
+    } else bars = aggregate(await src.load1m(sym, from, to), res);
+  } else {
+    bars = [];
+    let s = from;
+    while (s < to) {
+      const part = await klines(sym.id, BI[res], { startTime: s * 1000, endTime: (to - res) * 1000 });
+      if (!part.length) break;
+      bars.push(...part);
+      s = part[part.length - 1].t + res;
+      if (part.length < 1000) break;
+    }
+  }
+  return bars.filter((b) => b.t >= from && b.t < to).map((b) => ((b.d = res), b));
+}
 export { manifest as fxManifest };

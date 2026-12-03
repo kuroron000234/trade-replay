@@ -113,7 +113,8 @@ class App {
     this.offerResume();
     let last = performance.now(), lastUI = 0, lastSave = 0;
     const frame = (now) => {
-      const dt = Math.min(0.25, (now - last) / 1000);
+      // 1フレームが重くても再生の速さは保つ（タブが裏にあった後などに大きく飛ばないよう1秒まで）
+      const dt = Math.min(1, (now - last) / 1000);
       last = now;
       try { this.frame(dt, now); } catch (e) { console.error(e); }
       if (now - lastUI > 200) { lastUI = now; this.refreshUI(); }
@@ -127,11 +128,28 @@ class App {
   frame(dt, now) {
     const r = this.replay;
     r.tick(dt);
-    if (r.dirtyFrom != null || r.structural) {
-      this.cv.setBars(r.view, r.dirtyFrom ?? 0, !!r.structural);
+    // チャートへの反映が重いとき（インジケーターが多い・高速で足が次々できる）は間引く。
+    // 反映にかかった時間の数倍は空けて、1フレームを反映だけで使い切らないようにする
+    if ((r.dirtyFrom != null || r.structural) && (r.structural || !r.playing || now >= (this.pushAt || 0))) {
+      // 足が一度にたくさん増えたときは、1本ずつ足すより全部入れ直すほうが速い（線ごとに1本ずつ更新するので）
+      const added = Math.max(0, r.view.length - (this.cv.prevLen ?? 0));
+      const full = !!r.structural || (this.fullCost != null && added * (this.barCost ?? 0) > this.fullCost);
+      const t0 = performance.now();
+      this.cv.setBars(r.view, full ? 0 : r.dirtyFrom ?? 0, full);
       r.dirtyFrom = null; r.structural = false;
+      const cost = performance.now() - t0;
+      const ema = (a, x) => (a == null ? x : a * 0.8 + x * 0.2);
+      if (full) this.fullCost = ema(this.fullCost, cost);
+      else if (added) this.barCost = ema(this.barCost, cost / added);
+      this.pushCost = ema(this.pushCost, cost);
+      this.pushAt = now + Math.min(1000, this.pushCost * 3);
     }
-    if (this.btDirty && now - (this.btAt || 0) > 250) { this.btAt = now; this.btDirty = false; this.extendBacktest(); }
+    if (this.btDirty && now - (this.btAt || 0) > (this.btGap || 250)) {
+      this.btAt = now; this.btDirty = false;
+      const t0 = performance.now();
+      this.extendBacktest();
+      this.btGap = Math.min(2000, Math.max(250, (performance.now() - t0) * 10));
+    }
     this.ov.draw();
   }
 
@@ -184,14 +202,21 @@ class App {
     } else await this.loadIdle();
   }
   async setTF(tf) {
+    this.showTF(tf);
+    this.recorder.op('tf', { tf }, 'app');
+    try { await this.replay.setTF(tf); } catch (e) {
+      toast(e.message, 'err');
+      // 読み込めなかったら、リプレイ中の時間足の表示に戻す
+      if (this.inReplay() && this.replay.tf !== tf) this.showTF(this.replay.tf);
+    }
+  }
+  showTF(tf) {
     this.tf = tf;
     store.set('tf', tf);
     this.cv.tf = tf;
     this.cv.setTFLabel(tfInfo(tf).label);
     document.querySelectorAll('.tf-btn').forEach((b) => b.classList.toggle('on', +b.dataset.tf === tf));
     $('#tfMore').textContent = [60, 300, 900, 3600, 14400, 86400].includes(tf) ? '▾' : tfInfo(tf).short + ' ▾';
-    this.recorder.op('tf', { tf }, 'app');
-    try { await this.replay.setTF(tf); } catch (e) { toast(e.message, 'err'); }
   }
 
   bindReplay() {
@@ -200,7 +225,9 @@ class App {
     r.on('reset', () => {
       this.cv.tf = r.tf;
       this.cv.off = this.off();
+      const t0 = performance.now();
       this.cv.setBars(r.view, 0, true);
+      this.fullCost = performance.now() - t0;
       r.dirtyFrom = null; r.structural = false;
       this.cv.chart.timeScale().scrollToRealTime();
       this.resetRunners();

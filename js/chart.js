@@ -225,20 +225,30 @@ export class ChartView extends Emitter {
     if (p.colorFn) pt.color = p.colorFn(i, ind.out, this.S);
     return pt;
   }
+  // view[a-1] から view[n-1] まで時間足の間隔で並んでいるか
+  contiguous(a, n) {
+    const v = this.view;
+    if (a < 1 || a > n) return a === n;
+    for (let i = a; i < n; i++) if (v[i].t !== v[i - 1].t + this.tf) return false;
+    return true;
+  }
   pushInd(ind, from) {
     const n = this.view.length;
     ind.def.plots.forEach((p, k) => {
       const s = ind.series[k];
       if (!s) return;
       const shift = p.shift ? p.shift(ind.inputs) : 0;
-      if (from === 0 || shift) {
+      // 先へずらす線（一目の先行スパン）は、最新の足より先の時刻を時間足で外挿している。
+      // 新しい足の時刻が外挿と違う（週末などの隙間）ときだけ全部描き直し、ほかは変わった点だけ直す（毎回描き直すと重い）
+      if (from === 0 || (shift > 0 && !this.contiguous(ind.pushedLen ?? 0, n))) {
         const data = [];
         for (let i = 0; i < n; i++) { const pt = this.plotPoint(ind, p, k, i, shift); if (pt) data.push(pt); }
         s.setData(data);
       } else {
-        for (let i = from; i < n; i++) { const pt = this.plotPoint(ind, p, k, i, 0); if (pt) s.update(pt); }
+        for (let i = from; i < n; i++) { const pt = this.plotPoint(ind, p, k, i, shift); if (pt) s.update(pt, shift < 0); }
       }
     });
+    ind.pushedLen = n;
   }
   removeIndicator(u) {
     const ind = this.inds.find((x) => x.uid === u);
