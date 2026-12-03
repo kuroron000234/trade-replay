@@ -188,7 +188,7 @@ export function runPortfolio(P, compiled, inputs, { start = '2020-01-01', end = 
   const t1 = end ? Math.min(P.n - 1, Math.round(Date.parse(end + 'T00:00:00Z') / 1000 / DAY) - P.d0) : P.n - 1;
   const ctx = { t: 0, eq: capital, peak: capital, withdrawn: 0, cur: {}, tgt: {}, state: {}, logs: [], events: [] };
   const api = makeApi(P, ctx);
-  const out = { dates: [], eq: [], total: [], held: [], btc: [], fees: 0, funding: 0, turnover: 0, logs: ctx.logs, events: ctx.events, error: null, capital };
+  const out = { dates: [], eq: [], total: [], held: [], btc: [], orders: [], traded: [], fees: 0, funding: 0, turnover: 0, logs: ctx.logs, events: ctx.events, error: null, capital };
   const btc = P.syms[P.idx.BTCUSDT];
   let bEq = capital;
   // 前の日までは計算だけ（ウォームアップ）: onDay は呼ばずに状態なし
@@ -211,18 +211,19 @@ export function runPortfolio(P, compiled, inputs, { start = '2020-01-01', end = 
     ctx.tgt = {};
     try { compiled.onDay(api, inputs); } catch (e) { out.error = `${new Date(P.dates[t] * 1000).toISOString().slice(0, 10)}: ${e.message}`; pushDay(t); break; }
     // 3) 売買（目標との差が buffer 未満なら据え置き、0 にするのは必ず）
-    let traded = 0;
+    let traded = 0, nOrd = 0;
     const keys = new Set([...Object.keys(ctx.cur), ...Object.keys(ctx.tgt)]);
     for (const sym of keys) {
       const s = P.syms[P.idx[sym]];
       const tw = ctx.tgt[sym] || 0, cw = ctx.cur[sym] || 0, d = tw - cw;
       if (!(s.c[t] > 0)) { if (!(s.c[t + 1] > 0) && cw) { traded += Math.abs(cw); delete ctx.cur[sym]; } continue; } // 取引できない日（上場廃止は最後の値で決済）
       if (Math.abs(d) < buffer && !(tw === 0 && cw !== 0)) continue;
-      traded += Math.abs(d);
+      traded += Math.abs(d); nOrd++;
       if (tw === 0) delete ctx.cur[sym]; else ctx.cur[sym] = tw;
     }
     const fee = traded * cost * ctx.eq;
     ctx.eq -= fee; out.fees += fee; out.turnover += traded;
+    out.orders.push(nOrd); out.traded.push(traded * (ctx.eq + fee));
     pushDay(t);
   }
   function pushDay(t) {
